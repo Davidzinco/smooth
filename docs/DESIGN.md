@@ -233,8 +233,8 @@ reaches it), whether the pointer called it back, whether something of it is open
   rest of the bar follows.
 - With nothing to show, the window is hidden too, so the system can hand the screen to a video or a game directly.
   The thin line that can be left in its place keeps the window there, though never next to something full screen.
-- The input window keeps a thread of two pixels along the edge. Touching it lights up the place at once, and 30 ms later the bar comes out
-  from there. It leaves once the pointer is 80 units away. At the top, the thread ends before the buttons of a window in the right corner.
+- The input window keeps a thread of one physical pixel along the edge. Touching it lights up the place at once, and 30 ms later the bar comes out
+  from there. It leaves when the pointer moves away or rests for `bar.hide_delay` seconds. At the top, the thread ends before the buttons of a window in the right corner.
 - What is full screen has the edge to itself, without the thread. A video has buttons down there, and in many games the pointer wanders about
   unseen while the mouse turns the view. On the screens a game leaves free the bar still takes clicks.
 - In Xbox mode every screen counts as covered by a game, and the bar reserves no space. Windows says when that mode begins and ends.
@@ -250,6 +250,10 @@ reaches it), whether the pointer called it back, whether something of it is open
 The bar has three rows of islands: one in the middle of the screen, and one at each end (`bar.order`, `bar.left`, `bar.right`; an island is in
 one of them at most). `core/layout.rs` places them.
 
+- The editor previews a copy of the bar. Only the three rows, anchor and gaps are committed on Done.
+  A gap belongs to the island following it and is ignored at the start of a row. Drag targets use the same spacing.
+  When the pill or apps are anchored, their centre takes the place of the row centre while there is room.
+- A window in the space between islands leaves the bar visible. A full strip of glass counts as a single area.
 - The middle row is centred, whatever is at the ends. It steps aside only when one of them needs the room, and they never lie on each other.
 - When there is not enough room, the apps take fewer places first, down to four. Then islands go: those that are read before those that are clicked, and
   of these the one furthest from the pill. The pill, the apps and the clock always stay.

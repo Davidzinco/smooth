@@ -116,6 +116,7 @@ pub enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
+    Gap,
     Search,
     Todo,
     Agenda,
@@ -137,6 +138,8 @@ pub enum Field {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
+    HideDelay,
+    Gap(Island),
     Volume,
     Brightness(isize),
     App(String),
@@ -171,6 +174,10 @@ pub enum Claude {
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    EditLayout,
+    FinishLayout(bool),
+    PlaceIsland(smooth_core::config::Zone),
+    StepIsland(bool),
     None,
     Open(What),
     Toggle(What),
@@ -396,6 +403,7 @@ pub enum Pill {
 
 pub struct State {
     pub cfg: Config,
+    pub layout_edit: Option<LayoutEdit>,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -549,6 +557,12 @@ impl Display {
     }
 }
 
+pub struct LayoutEdit {
+    pub bar: smooth_core::config::Bar,
+    pub selected: Island,
+    pub from_menu: bool,
+}
+
 impl State {
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
@@ -556,6 +570,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
+            layout_edit: None,
             look,
             accent,
             now,
@@ -757,16 +772,20 @@ impl State {
         self.choice().iter().find(|d| Some(&d.key) == self.only.as_ref())
     }
     /// What the settings call a screen.
-    fn key(&self, monitor: isize) -> &str {
+    pub fn key(&self, monitor: isize) -> &str {
         self.choice().iter().find(|d| d.monitor == monitor).map_or("", |d| &d.key)
     }
     pub fn hide_on(&self, monitor: isize) -> Hide {
         self.cfg.bar.hide_on(self.key(monitor))
     }
+    /// Preview edits without saving them until Done.
+    pub fn layout_bar(&self) -> &smooth_core::config::Bar {
+        self.layout_edit.as_ref().map_or(&self.cfg.bar, |e| &e.bar)
+    }
     /// The islands of a screen, from left to right.
     pub fn islands_on(&self, monitor: isize) -> impl Iterator<Item = Island> + '_ {
         let key = self.key(monitor);
-        self.cfg.bar.islands().filter(move |i| self.cfg.bar.is_on(*i, key))
+        self.layout_bar().islands().filter(move |i| self.layout_bar().is_on(*i, key))
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {

@@ -67,6 +67,51 @@ impl App {
         let done = chosen && brings_nothing(&a);
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::EditLayout => {
+                let from_menu = at.slot == Slot::Menu;
+                if from_menu || self.panel() != Some(&What::Settings(Page::Bar)) {
+                    self.open(What::Settings(Page::Bar), Some(at.monitor), None);
+                }
+                self.hide_tip();
+                self.focus = None;
+                self.st.layout_edit = Some(LayoutEdit { bar: self.st.cfg.bar.clone(), selected: smooth_core::config::Island::Pill, from_menu });
+                self.aside();
+                self.dirty |= topic::ALL;
+            }
+            Act::FinishLayout(save) => {
+                self.set_field(None);
+                if let Some(edit) = self.st.layout_edit.take() {
+                    if save {
+                        self.set(|c| {
+                            c.bar.order = edit.bar.order;
+                            c.bar.left = edit.bar.left;
+                            c.bar.right = edit.bar.right;
+                            c.bar.gaps = edit.bar.gaps;
+                            c.bar.anchor = edit.bar.anchor;
+                        });
+                    }
+                    self.focus = None;
+                    if edit.from_menu {
+                        self.close(false);
+                    }
+                    self.aside();
+                    self.dirty |= topic::ALL;
+                }
+            }
+            Act::PlaceIsland(zone) => {
+                if let Some(edit) = &mut self.st.layout_edit {
+                    edit.bar.put(edit.selected, Some(zone));
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::StepIsland(left) => {
+                let screen = self.st.key(at.monitor).to_owned();
+                let tray = crate::views::bar::pinned_tray(&self.st).next().is_some();
+                if let Some(edit) = &mut self.st.layout_edit {
+                    edit.bar.step(edit.selected, left, tray, &screen);
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Act::Open(What::Menu(m)) => {
                 let mut x = at.x;
                 // A menu of the bar has nothing to do with the panel that is open next to it.
@@ -766,7 +811,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Gap | Field::Name | Field::Font | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.

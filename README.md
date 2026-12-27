@@ -22,6 +22,16 @@ that can be dragged to where the window should go, a program that wants you turn
 the bottom or at the top. It can hide by itself, always or only while a window reaches it: touch the edge of the screen
 and it comes out from under the pointer, spreading to both sides.
 
+Right-click the bar and choose *Edit layout*, or open *Settings → Bar → Island positions*. Select an island,
+drag it between groups or use the arrows to reorder it. Click the number beside *Gap before* to type a distance
+in pixels. *Done* saves the preview and *Cancel* discards it. While editing, dragging an app moves the entire
+Apps island. Outside the editor, hold Shift while dragging an icon to move the group.
+
+Under *Centre on*, choose the whole group, the pill or the apps. For example, move the clock to the right
+and keep the pill at the centre of the screen. If the bar hides by itself, touch the last pixel of the
+screen edge to reveal it. *Hide after inactivity* sets how long it stays open with the pointer resting nearby
+(1–15 seconds, default 5).
+
 Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
 player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
 to hide these controls.

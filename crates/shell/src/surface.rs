@@ -880,6 +880,16 @@ pub struct Surface {
 }
 
 impl Surface {
+    // Compact islands sit close enough for neighbouring shadows to overlap.
+    // The renderer's dark preview peaks around 22% black at the lower rim.
+    fn shadow(what: &What) -> f32 {
+        if matches!(what, What::Island(_)) {
+            0.27
+        } else {
+            1.0
+        }
+    }
+
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
@@ -887,6 +897,7 @@ impl Surface {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
+        glass.shadow_opacity(Self::shadow(what))?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -903,6 +914,9 @@ impl Surface {
         let other = self.what != *what;
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
             change = views::Change::Page;
+        }
+        if Self::shadow(&self.what) != Self::shadow(what) {
+            self.glass.shadow_opacity(Self::shadow(what))?;
         }
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);

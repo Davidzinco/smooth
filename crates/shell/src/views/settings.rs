@@ -38,7 +38,66 @@ fn page(p: Page) -> (char, &'static str) {
     }
 }
 
+fn editor(ui: &mut Ui, edit: &LayoutEdit) {
+    let i = edit.selected;
+    let c = ui.c;
+    let mut a = ui.p.area().inset(18.0, 14.0);
+    let mut head = a.cut_top(34.0);
+    for (label, save) in [(tr("Done"), true), (tr("Cancel"), false)] {
+        let w = (ui.p.measure(label, 13.0, 600) + 32.0).max(78.0);
+        ui.button(head.cut_right(w), None, label, if save { Kind::Primary } else { Kind::Normal }, Act::FinishLayout(save));
+        head.cut_right(8.0);
+    }
+    ui.text(island_name(i), head, 17.0, 600, c.text);
+    a.cut_top(4.0);
+    ui.text(tr("Drag islands along the bar to arrange them."), a.cut_top(24.0), 12.5, 400, c.dim);
+    a.cut_top(8.0);
+    let zone = edit.bar.zone(i).unwrap_or(Zone::Middle);
+    let items = [(tr("Left"), Zone::Left), (tr("Centre"), Zone::Middle), (tr("Right"), Zone::Right)].map(|(label, pos)| (label.to_owned(), zone == pos, Act::PlaceIsland(pos)));
+    ui.segments(a.cut_top(40.0), &items);
+    a.cut_top(12.0);
+    let tray = super::bar::pinned_tray(ui.st).next().is_some();
+    for (left, glyph, label) in [(false, g::RIGHT, tr("Move right")), (true, g::LEFT, tr("Move left"))] {
+        let r = a.cut_right(40.0).center(36.0, 36.0);
+        if edit.bar.neighbour(i, left, tray, ui.st.key(ui.ctx.monitor)).is_some() {
+            ui.icon_button(r, glyph, label, Act::StepIsland(left)).tip = Some(label.into());
+        } else {
+            ui.p.icon(glyph, r, 15.0, c.text.alpha(0.2));
+        }
+    }
+    if edit.bar.neighbour(i, true, tray, ui.st.key(ui.ctx.monitor)).is_some() {
+        let gap = edit.bar.gap(i);
+        let label = tr("Gap before");
+        let w = ui.p.measure(label, 13.0, 400) + 18.0;
+        ui.text(label, a.cut_left(w), 13.0, 400, c.dim);
+        a.cut_right(14.0);
+        let field = a.cut_right(70.0).center(70.0, 32.0);
+        a.cut_right(12.0);
+        let active = ui.st.field == Some(Field::Gap);
+        ui.p.fill(field, 10.0, if active { c.raised } else { c.well });
+        if active {
+            ui.p.stroke(field, 10.0, 1.5, c.accent);
+        }
+        let spot = ui.spot(field, label, 10.0, Act::Field(Field::Gap));
+        spot.role = Role::Field;
+        spot.glow = None;
+        let mut number = field.inset(10.0, 0.0);
+        ui.right("px", number.cut_right(20.0), 12.5, 400, c.dim);
+        if active {
+            ui.edit(number, Field::Gap, "", 13.0);
+        } else {
+            ui.text(&gap.to_string(), number, 13.0, 400, c.text);
+        }
+        ui.slider(a.center(a.w, 28.0), gap as f32 / Bar::MAX_GAP as f32, None, label, Slide::Gap(i));
+    } else {
+        ui.text(tr("Island positions"), a, 13.0, 400, c.dim);
+    }
+}
+
 pub fn draw(ui: &mut Ui, p: Page) {
+    if let (Page::Bar, Some(edit)) = (p, &ui.st.layout_edit) {
+        return editor(ui, edit);
+    }
     let c = ui.c;
     let mut a = ui.p.area();
     let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
@@ -425,6 +484,8 @@ fn bar(l: &mut List) {
     }
     hiding_note(l, cfg.bar.hide);
     if cfg.bar.hide != Hide::Never || st.choice().iter().any(|d| cfg.bar.hide_on(&d.key) != Hide::Never) {
+        let delay = cfg.bar.hide_delay;
+        l.amount(tr("Hide after inactivity"), &smooth_core::i18n::span(delay.into()), (delay - 1) as f32 / (Bar::MAX_HIDE_DELAY - 1) as f32, Slide::HideDelay);
         l.toggle(tr("Thin line while hidden"), tr("Shows where the bar comes out, and turns amber when a program wants you"), cfg.bar.line, |c| c.bar.line ^= true);
     }
     l.section(tr("Layout"));
@@ -436,6 +497,9 @@ fn bar(l: &mut List) {
         tr("One strip of glass from side to side"),
         picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
     );
+    let anchor = |name, a| (name, cfg.bar.anchor == a, Rc::new(move |c: &mut Config| c.bar.centre_on(a)) as Change);
+    l.pick(tr("Centre on"), "", &[anchor(tr("Group"), Anchor::Group), anchor(tr("Pill"), Anchor::Pill), anchor(tr("Apps"), Anchor::Apps)]);
+    l.button(tr("Island positions"), "", tr("Edit layout"), Act::EditLayout);
     l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
     l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
     l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);

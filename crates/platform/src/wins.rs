@@ -474,15 +474,25 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor, || GetForegroundWindow() == w && game_running()).then_some(m.0 as isize)
     }
 }
+fn overlaps_bar(q: RECT, islands: &[(i32, i32, i32, i32)]) -> bool {
+    islands.iter().any(|&(l, t, r, b)| q.left < r && q.right > l && q.top < b && q.bottom > t)
+}
+
+pub fn reaches_islands(h: isize, monitor: isize, islands: &[(i32, i32, i32, i32)]) -> bool {
+    frame_on(h, monitor).is_some_and(|q| overlaps_bar(q, islands))
+}
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
-pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
+pub fn reaches(h: isize, monitor: isize, area: (i32, i32, i32, i32)) -> bool {
+    reaches_islands(h, monitor, &[area])
+}
+fn frame_on(h: isize, monitor: isize) -> Option<RECT> {
     unsafe {
         let w = hwnd(h);
         // A maximised window hangs a little over the edges, into the next monitor.
         if IsZoomed(w).as_bool() && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize != monitor {
-            return false;
+            return None;
         }
-        seen(w).is_some_and(|q| q.left < r && q.right > l && q.top < b && q.bottom > t)
+        seen(w)
     }
 }
 /// Where a window is, without the invisible edges that are there to be grabbed.
@@ -764,6 +774,15 @@ pub fn describe(exe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_window_in_a_gap_or_next_to_the_bar_does_not_hide_it() {
+        let islands = [(-800, 900, -600, 940), (-180, 900, -8, 940)];
+        let hit = |left, right, bottom| overlaps_bar(RECT { left, right, top: 20, bottom }, &islands);
+        assert!(!hit(-600, -180, 960));
+        assert!(!hit(-710, -90, 900));
+        assert!(hit(-710, -580, 901));
+        assert!(hit(-200, -100, 920));
+    }
 
     #[test]
     fn a_window_shows_the_icon_it_was_given() {

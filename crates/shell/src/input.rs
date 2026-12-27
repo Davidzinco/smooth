@@ -1,7 +1,6 @@
 //! The mouse and the keyboard.
 use crate::acts::At;
 use crate::app::{App, Tick};
-use crate::layout::GAP;
 use crate::overlay::{in_the_middle, Cargo, Panel, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke};
@@ -86,6 +85,11 @@ impl App {
         match e {
             Ev::Move(h, x, y) => self.moved(h, x, y),
             Ev::Leave(h) => {
+                if let Some(s) = self.index(h).map(|n| &self.screens[n]) {
+                    if self.edge_latch == Some(s.m.id) && !self.at_edge(s) {
+                        self.edge_latch = None;
+                    }
+                }
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
                 if matches!(self.grab, Grab::None) && !self.run.hands_off && !self.dropping {
                     if let Some(n) = self.index(h) {
@@ -115,7 +119,7 @@ impl App {
             return;
         }
         // While the bar is away, a panel in the middle of the screen hears the pointer too.
-        if !self.at_edge(&self.screens[n]) {
+        if self.edge_latch == Some(self.screens[n].m.id) || !self.at_edge(&self.screens[n]) {
             return;
         }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
@@ -125,7 +129,17 @@ impl App {
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let pos = (sx, sy);
+        if self.last != pos {
+            if let Some((id, last)) = &mut self.revealed {
+                if self.screens[n].m.id == *id {
+                    *last = Instant::now();
+                }
+            }
+        }
         self.last = pos;
+        if self.edge_latch.is_some() && !self.at_edge(&self.screens[n]) {
+            self.edge_latch = None;
+        }
         if self.switch_cursor.is_some() && pointer_moved(&mut self.switch_cursor, pos) && matches!(self.hover, Some((_, Slot::Sheet, _))) {
             // Re-evaluate hover if a synthetic move already cached the spot under the still cursor.
             self.hover = None;
@@ -267,7 +281,7 @@ impl App {
             }
             self.edge = edge;
         }
-        let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        let over_apps = self.st.layout_edit.is_none() && matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         self.point_at_tray(n, hit, at);
         if hit == self.hover {
             if let (true, Some((x, _))) = (over_apps, at) {
@@ -307,6 +321,10 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
+        }
+        if self.st.layout_edit.is_some() && matches!(hit, Some((_, Slot::Bar(_), _))) {
+            self.hide_tip();
+            return;
         }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
         match peek_change(self.peeked, self.peek_target().map(|t| t.0), self.peek_panel_hovered()) {
@@ -407,7 +425,7 @@ impl App {
             self.after(Tick::Tip, rest);
         }
     }
-    fn hide_tip(&mut self) {
+    pub(crate) fn hide_tip(&mut self) {
         self.cancel(Tick::Tip);
         if self.shown.tip.take().is_some() {
             self.dirty |= topic::VIEW;
@@ -494,6 +512,23 @@ impl App {
             }
             return;
         };
+        if self.st.field == Some(Field::Gap) && !matches!(place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, _)| &s.act), Some(Act::Field(Field::Gap))) {
+            self.set_field(None);
+        }
+        if let (Slot::Bar(i), Some(edit)) = (slot, &mut self.st.layout_edit) {
+            edit.selected = i;
+            self.dirty |= topic::VIEW;
+            if button == Button::Left {
+                win::capture(Some(h));
+                self.grab = Grab::Rim(i, x, y);
+            }
+            return;
+        }
+        if slot == Slot::Bar(Island::Apps) && button == Button::Left && win::held(VK_SHIFT) && self.can_drag(n, Island::Apps) {
+            win::capture(Some(h));
+            self.grab = Grab::Rim(Island::Apps, x, y);
+            return;
+        }
         if let Some(d) = self.screens[n].edge(slot, x, y).filter(|_| button == Button::Left) {
             win::capture(Some(h));
             self.grab = Grab::Scroll(slot, d);
@@ -543,8 +578,11 @@ impl App {
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
+                let select_all = *f == Field::Gap && self.st.field != Some(*f);
                 self.set_field(Some(*f));
-                self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                if !select_all {
+                    self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                }
                 Grab::Text(*f, slot)
             }
             _ => {
@@ -582,7 +620,7 @@ impl App {
 
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
+        if matches!(self.grab, Grab::Window | Grab::Island(..)) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -716,6 +754,14 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::Gap(i) => {
+                self.set_field(None);
+                if let Some(edit) = &mut self.st.layout_edit {
+                    edit.bar.gaps.insert(*i, (v * Bar::MAX_GAP as f32).round() as u8);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Slide::HideDelay => self.set(|c| c.bar.hide_delay = 1 + (v * (Bar::MAX_HIDE_DELAY - 1) as f32).round() as u8),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
@@ -762,7 +808,7 @@ impl App {
     }
     /// Can this island be dragged now? The settings may stay open meanwhile: they are what says that it can.
     fn can_drag(&self, n: usize, i: Island) -> bool {
-        !self.st.cfg.bar.locked && self.screens[n].side == Side::Here && self.is_island(n, Slot::Bar(i)) && (self.soft || self.panel().is_none_or(in_the_middle))
+        (self.st.layout_edit.is_some() || !self.st.cfg.bar.locked) && self.screens[n].side == Side::Here && self.is_island(n, Slot::Bar(i)) && (self.soft || self.panel().is_none_or(in_the_middle))
     }
     /// Take an island that was pressed at `px`; it stays under the pointer the way it was taken.
     fn take_island(&mut self, n: usize, i: Island, px: f32, x: f32) {
@@ -779,16 +825,20 @@ impl App {
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((self.screens[n].m.id, i, x));
         self.dirty |= topic::VIEW;
-        let (s, bar) = (&self.screens[n], &self.st.cfg.bar);
+        let (s, bar) = (&self.screens[n], self.st.layout_bar());
         let Some(held) = s.island(i).map(|r| Item { kind: i, w: r.w }) else { return };
         // What has found no room on this screen keeps its place next to the others.
         let rows = Bar::ZONES.map(|z| s.bar.iter().filter(|b| bar.zone(b.0) == Some(z)).map(|b| Item { kind: b.0, w: b.1.rect.w }).collect::<Vec<_>>());
         let Some(now) = rows.iter().enumerate().find_map(|(z, r)| Some((z, r.iter().position(|k| k.kind == i)?))) else { return };
         let others = rows.map(|r| r.into_iter().filter(|k| k.kind != i).collect::<Vec<_>>());
-        let to = drop_at([&others[0], &others[1], &others[2]], held, x, now, s.ctx.w, GAP, bar.distance);
+        let to = drop_at([&others[0], &others[1], &others[2]], held, x, now, s.ctx.w, bar, bar.distance);
         if to != now {
             let after = to.1.checked_sub(1).map(|k| others[to.0][k].kind);
-            self.set(|c| c.bar.move_to(i, Bar::ZONES[to.0], after));
+            if let Some(edit) = &mut self.st.layout_edit {
+                edit.bar.move_to(i, Bar::ZONES[to.0], after);
+            } else {
+                self.set(|c| c.bar.move_to(i, Bar::ZONES[to.0], after));
+            }
         }
     }
 
@@ -882,6 +932,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Settings(_) if self.st.layout_edit.is_some() => None,
             What::Settings(_) => Some(Field::Find),
             _ => None,
         }
@@ -908,7 +959,11 @@ impl App {
         self.cancel_ime();
         self.commit_field();
         self.st.field = f;
-        if let Some(f) = f {
+        if let (Some(Field::Gap), Some(edit)) = (f, &self.st.layout_edit) {
+            let mut text = TextBox::new(&edit.bar.gap(edit.selected).to_string());
+            text.select_all();
+            self.st.drafts.insert(Field::Gap, text);
+        } else if let Some(f) = f {
             self.st.drafts.entry(f).or_default();
         }
         self.dirty |= topic::EDIT;
@@ -950,7 +1005,11 @@ impl App {
             }
             VK_V if ctrl => {
                 if let Some(s) = clipboard::read_text(host) {
-                    t.insert(&s);
+                    if f != Field::Gap {
+                        t.insert(&s);
+                    } else if !s.trim().is_empty() && s.trim().bytes().all(|b| b.is_ascii_digit()) {
+                        t.insert(s.trim());
+                    }
                 }
             }
             _ => return false,
@@ -1001,6 +1060,9 @@ impl App {
         }
         let Some(f) = self.st.field else { return };
         self.show_focus(None);
+        if f == Field::Gap && !c.is_ascii_digit() {
+            return;
+        }
         self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
         self.dirty |= topic::EDIT;
         self.edited(f);
@@ -1008,6 +1070,19 @@ impl App {
     /// The text of a field is different now.
     pub fn edited(&mut self, f: Field) {
         match f {
+            Field::Gap => {
+                let Some(edit) = &mut self.st.layout_edit else { return };
+                let text = self.st.drafts.entry(f).or_default();
+                if text.is_empty() {
+                    return;
+                }
+                let gap = if text.text.bytes().all(|b| b.is_ascii_digit()) { text.text.parse::<u8>().unwrap_or(Bar::MAX_GAP).min(Bar::MAX_GAP) } else { edit.bar.gap(edit.selected) };
+                if text.text != gap.to_string() {
+                    text.set(&gap.to_string());
+                }
+                edit.bar.gaps.insert(edit.selected, gap);
+                self.dirty |= topic::VIEW;
+            }
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
@@ -1025,6 +1100,13 @@ impl App {
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
+        if k == VK_ESCAPE && matches!(self.grab, Grab::Island(..) | Grab::Rim(..)) {
+            win::capture(None);
+            return self.let_go();
+        }
+        if k == VK_ESCAPE && self.st.layout_edit.is_some() {
+            return self.act(Act::FinishLayout(false), self.keyboard());
+        }
         if self.composing() {
             return;
         }

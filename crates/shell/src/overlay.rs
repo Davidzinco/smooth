@@ -194,6 +194,7 @@ pub struct Overlay {
     strip_at: Option<Instant>,
     strip_tries: u8,
     pub bar: Vec<(Island, Surface)>,
+    pub resting: Vec<(i32, i32, i32, i32)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
     pop: Option<Surface>,
@@ -281,6 +282,7 @@ impl Overlay {
             strip_at: None,
             strip_tries: 0,
             bar: vec![],
+            resting: vec![],
             carriers: vec![],
             pop: None,
             sheet: None,
@@ -390,6 +392,9 @@ impl Overlay {
             self.reserve(st, true);
         }
     }
+    pub fn covers_strip(&self, st: &State) -> bool {
+        st.cfg.bar.backing == Backing::Always || self.filled || self.resting.is_empty()
+    }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
         let (m, h) = (&self.m, ((st.cfg.bar.distance + views::bar::PILL_H) * self.scale).round() as i32);
@@ -497,6 +502,13 @@ impl Overlay {
         let owner = |w: &What| grows_from(st, w).filter(|o| st.islands_on(self.m.id).any(|i| i == *o));
         let grown = panel.as_ref().and_then(|p| Some((owner(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
+        if grown.is_none() && shown.held.is_none() && st.layout_edit.is_none() {
+            self.resting.clear();
+            for (_, r) in &places {
+                let r = px(*r, self.scale);
+                self.resting.push((self.m.x + r.x as i32, self.m.y + r.y as i32, self.m.x + r.right() as i32, self.m.y + r.bottom() as i32));
+            }
+        }
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             if let Some(x) = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray)).map(|s| s.rect.x) {
@@ -828,7 +840,7 @@ impl Overlay {
 
     /// How thick the part of a hidden bar is that waits for the pointer.
     fn strip(&self) -> i32 {
-        (2.0 * self.scale).round().max(2.0) as i32
+        1
     }
 
     /// Take clicks exactly where there is glass.

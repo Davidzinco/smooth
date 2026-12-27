@@ -17,6 +17,17 @@ macro_rules! choice {
 }
 
 choice!(Edge { Bottom, Top });
+choice!(Anchor { Group, Pill, Apps });
+impl Anchor {
+    pub fn island(self) -> Option<Island> {
+        match self {
+            Self::Group => None,
+            Self::Pill => Some(Island::Pill),
+            Self::Apps => Some(Island::Apps),
+        }
+    }
+}
+
 choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
@@ -284,6 +295,9 @@ pub struct Bar {
     pub right: Vec<Island>,
     /// Neither islands nor apps can be dragged to another place.
     pub locked: bool,
+    pub anchor: Anchor,
+    pub gaps: BTreeMap<Island, u8>,
+    pub hide_delay: u8,
     pub all_screens: bool,
     /// What is different on single screens, by a name that stays the same when the computer starts again.
     pub screens: BTreeMap<String, OnScreen>,
@@ -394,6 +408,7 @@ impl Bar {
     /// Show an island in that row, or take it off the bar. A new one joins on the side of the middle, so that
     /// whatever is in the corner stays there. Only the button for the desktop belongs into the corner itself.
     pub fn put(&mut self, i: Island, to: Option<Zone>) {
+        self.release_anchor(i, to);
         if self.zone(i) == to {
             return;
         }
@@ -406,6 +421,7 @@ impl Bar {
     }
     /// Move an island into a row, behind another one there, or to its beginning.
     pub fn move_to(&mut self, i: Island, to: Zone, after: Option<Island>) {
+        self.release_anchor(i, Some(to));
         for z in Self::ZONES {
             self.row_mut(z).retain(|x| *x != i);
         }
@@ -423,6 +439,8 @@ impl Bar {
     }
     /// Put the islands that are there into the places of a ready-made layout. Nothing changes if it is this one already.
     pub fn arrange(&mut self, to: Layout) {
+        self.anchor = Anchor::Group;
+        self.gaps.clear();
         if self.layout() == Some(to) {
             return;
         }
@@ -441,6 +459,8 @@ impl Bar {
     }
     /// The islands of the beginning in their places. What was pinned to the bar stays pinned.
     pub fn reset_layout(&mut self) {
+        self.anchor = Anchor::Group;
+        self.gaps.clear();
         let new = Bar::default();
         (self.left, self.order, self.right) = (new.left, new.order, new.right);
         self.place_tray();
@@ -480,12 +500,53 @@ impl Bar {
             s.without.retain(|i| *i != Island::Pill);
         }
         self.screens.retain(|_, s| *s != OnScreen::default());
+        self.hide_delay = self.hide_delay.clamp(1, Self::MAX_HIDE_DELAY);
+        for gap in self.gaps.values_mut() {
+            *gap = (*gap).min(Self::MAX_GAP);
+        }
+        if self.anchor.island().is_some_and(|i| self.zone(i) != Some(Zone::Middle)) {
+            self.anchor = Anchor::Group;
+        }
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
     }
 }
 
 impl Bar {
+    pub const MAX_HIDE_DELAY: u8 = 15;
+    pub const MAX_GAP: u8 = 96;
+    pub const GAP: u8 = 8;
+    pub fn gap(&self, i: Island) -> u8 {
+        self.gaps.get(&i).copied().unwrap_or(Self::GAP)
+    }
+    pub fn centre_on(&mut self, anchor: Anchor) {
+        if let Some(i) = anchor.island() {
+            self.put(i, Some(Zone::Middle));
+        }
+        self.anchor = anchor;
+    }
+    fn release_anchor(&mut self, i: Island, to: Option<Zone>) {
+        if to != Some(Zone::Middle) && self.anchor.island() == Some(i) {
+            self.anchor = Anchor::Group;
+        }
+    }
+    pub fn neighbour(&self, i: Island, left: bool, tray: bool, screen: &str) -> Option<usize> {
+        let row = self.row(self.zone(i)?);
+        let at = row.iter().position(|x| *x == i)?;
+        let visible = |n: &usize| self.is_on(row[*n], screen) && (tray || row[*n] != Island::Tray);
+        if left {
+            (0..at).rev().find(visible)
+        } else {
+            (at + 1..row.len()).find(visible)
+        }
+    }
+    pub fn step(&mut self, i: Island, left: bool, tray: bool, screen: &str) {
+        if let Some(to) = self.neighbour(i, left, tray, screen) {
+            let row = self.row_mut(self.zone(i).unwrap());
+            let at = row.iter().position(|x| *x == i).unwrap();
+            row.swap(at, to);
+        }
+    }
     pub const DISTANCE_MAX: f32 = 24.0;
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
@@ -689,6 +750,9 @@ impl Default for Bar {
             left: vec![],
             right: vec![],
             locked: false,
+            anchor: Anchor::Group,
+            gaps: BTreeMap::new(),
+            hide_delay: 5,
             all_screens: true,
             screens: BTreeMap::new(),
             apps_on: AppsOn::Everywhere,
@@ -813,6 +877,21 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
+        // Early layout editor builds kept one order and a map of exceptions.
+        // Explicit rows always win, including a deliberately empty row.
+        if let Some(b) = t.get("bar").filter(|b| b.get("left").is_none() && b.get("right").is_none()) {
+            if let Some(map) = b.get("placement").and_then(toml::Value::as_table) {
+                for island in std::mem::take(&mut c.bar.order) {
+                    let key = toml::Value::try_from(island).ok();
+                    let zone = match key.as_ref().and_then(|k| k.as_str()).and_then(|k| map.get(k)).and_then(toml::Value::as_str) {
+                        Some("left") => Zone::Left,
+                        Some("right") => Zone::Right,
+                        _ => Zone::Middle,
+                    };
+                    c.bar.row_mut(zone).push(island);
+                }
+            }
+        }
         // Up to 0.6 there was one row, and at its end the button for the desktop went to the corner by itself.
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {
             c.bar.put(Island::ShowDesktop, Some(Zone::Right));
@@ -882,6 +961,44 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn earlier_editor_layout_migrates_once() {
+        use Island::*;
+        let old = "[bar]\norder=['network','pill','apps','cpu','status']\nplacement={network='left',cpu='right',status='right'}";
+        let c = Config::parse(old);
+        assert_eq!(c.bar.left, [Network]);
+        assert_eq!(c.bar.order, [Pill, Apps]);
+        assert_eq!(c.bar.right, [Cpu, Status]);
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()).bar, c.bar);
+        assert!(Config::parse(&format!("{old}\nright=[]")).bar.right.is_empty());
+    }
+
+    #[test]
+    fn editing_rows_preserves_hidden_islands_and_releases_the_anchor() {
+        use Island::*;
+        let mut c = Config::default();
+        let bar = &mut c.bar;
+        bar.order = vec![Cpu, Memory, Pill, Apps, Status];
+        bar.on_screen("tv", |s| s.without = vec![Memory]);
+        bar.step(Pill, true, false, "tv");
+        assert_eq!(bar.order, [Pill, Memory, Cpu, Apps, Status]);
+        bar.centre_on(Anchor::Pill);
+        bar.move_to(Pill, Zone::Right, None);
+        assert_eq!(bar.anchor, Anchor::Group);
+        bar.gaps.insert(Apps, 255);
+        let cfg = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!(cfg.bar.gap(Apps), Bar::MAX_GAP);
+        assert_eq!(cfg.bar.zone(Pill), Some(Zone::Right));
+    }
+    #[test]
+    fn hide_delay_defaults_and_bounds() {
+        assert_eq!(Config::parse("[bar]").bar.hide_delay, 5);
+        for (input, expected) in [(0, 1), (7, 7), (100, 15)] {
+            let cfg = Config::parse(&format!("[bar]\nhide_delay = {input}"));
+            assert_eq!(cfg.bar.hide_delay, expected);
+            assert_eq!(Config::parse(&toml::to_string(&cfg).unwrap()).bar.hide_delay, expected);
+        }
+    }
     #[test]
     fn tiles_from_another_version_do_not_take_the_others_along() {
         use Tile::*;

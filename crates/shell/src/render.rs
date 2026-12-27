@@ -102,6 +102,28 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
+        "settings-hide" => {
+            st.cfg.bar.hide = smooth_core::config::Hide::Covered;
+            What::Settings(Page::Bar)
+        }
+        "bar-zones" | "bar-anchor" | "settings-layout" => {
+            use smooth_core::config::Zone;
+            st.cfg.bar.order = vec![Island::Network, Island::Cpu, Island::Memory, Island::Pill, Island::Apps, Island::Status];
+            st.cfg.bar.left.clear();
+            st.cfg.bar.right.clear();
+            st.cfg.bar.put(Island::Network, Some(Zone::Left));
+            st.cfg.bar.put(Island::Status, Some(Zone::Right));
+            if name != "bar-zones" {
+                st.cfg.bar.centre_on(smooth_core::config::Anchor::Pill);
+                st.cfg.bar.gaps.insert(Island::Pill, 28);
+                st.cfg.bar.gaps.insert(Island::Apps, 28);
+            }
+            if name == "settings-layout" {
+                st.layout_edit = Some(LayoutEdit { bar: st.cfg.bar.clone(), selected: Island::Pill, from_menu: false });
+                return Some(vec![What::Settings(Page::Bar)]);
+            }
+            return Some(vec![]);
+        }
         "bar" => return Some(vec![]),
         "bar-strip" | "bar-windows-strip" => {
             pick(st, name.strip_suffix("-strip")?);

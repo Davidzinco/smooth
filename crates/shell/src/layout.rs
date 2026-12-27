@@ -8,7 +8,7 @@ use smooth_core::layout::{fit_apps, grow, make_room, rows, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
 
-pub const GAP: f32 = 8.0;
+pub const GAP: f32 = Bar::GAP as f32;
 /// How far panels stay from the edges of the screen at least.
 const MARGIN: f32 = 8.0;
 /// How high the strip is that is kept free for the bar.
@@ -29,7 +29,7 @@ pub fn sink(st: &State) -> f32 {
 /// Places in units of the interface, on a screen of `w`×`h` such units, from left to right. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let bar = &st.cfg.bar;
+    let bar = st.layout_bar();
     let margin = bar.distance;
     let order: Vec<_> = st.islands_on(ctx.monitor).collect();
     let at = |i: Island| order.iter().position(|o| *o == i).unwrap_or(0);
@@ -40,7 +40,23 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     loop {
-        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
+        let mut previous = None;
+        let others: f32 = items
+            .iter()
+            .enumerate()
+            .map(|(n, i)| {
+                let zone = bar.zone(i.kind);
+                let gap = if n == 0 {
+                    0.0
+                } else if previous == zone {
+                    bar.gap(i.kind) as f32
+                } else {
+                    GAP
+                };
+                previous = zone;
+                i.w + gap
+            })
+            .sum();
         let (least, room) = (10.0 + bar::SLOT, ctx.w - margin * 2.0 - others);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
@@ -56,7 +72,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
     }
     let [left, middle, right] = Bar::ZONES.map(|z| items.iter().filter(|i| bar.zone(i.kind) == Some(z)).copied().collect::<Vec<_>>());
-    let mut placed = rows([&left, &middle, &right], ctx.w, GAP, margin);
+    let mut placed = rows([&left, &middle, &right], ctx.w, bar, margin);
     if let Some((i, s)) = grown {
         // A panel stays over its island. At an end of the bar it opens towards the middle, and next to the pill away from that.
         let hold = match bar.zone(i) {
@@ -113,7 +129,7 @@ pub fn no_room(st: &State, sh: &Shared, mut ctx: Ctx) -> Vec<Island> {
 }
 /// Where a pill of that width goes when it comes out without the others: into the middle, or to its end of the bar.
 pub fn alone(st: &State, ctx: Ctx, w: f32) -> f32 {
-    match st.cfg.bar.zone(Island::Pill) {
+    match st.layout_bar().zone(Island::Pill) {
         Some(Zone::Left) => st.cfg.bar.distance,
         Some(Zone::Right) => (ctx.w - st.cfg.bar.distance - w).floor(),
         _ => ((ctx.w - w) / 2.0).round(),
@@ -121,7 +137,7 @@ pub fn alone(st: &State, ctx: Ctx, w: f32) -> f32 {
 }
 /// Keep an open panel where it is although its row has become wider or narrower.
 pub fn hold(st: &State, ctx: Ctx, places: &mut Vec<(Island, Rect)>, i: Island, x: f32) {
-    let zone = |k: Island| st.cfg.bar.zone(k);
+    let zone = |k: Island| st.layout_bar().zone(k);
     let Some(dx) = places.iter().find(|p| p.0 == i).map(|p| x - p.1.x).filter(|dx| *dx != 0.0) else { return };
     let row: Vec<_> = places.iter().map(|(k, r)| Placed { kind: *k, x: r.x + if zone(*k) == zone(i) { dx } else { 0.0 }, w: r.w }).collect();
     let Some(panel) = row.iter().find(|p| p.kind == i) else { return };
@@ -183,6 +199,29 @@ mod tests {
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn the_editor_previews_three_rows_without_changing_saved_positions() {
+        use crate::state::LayoutEdit;
+        use smooth_core::config::Anchor;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let saved = islands(&st, &sh, &mut ctx, None);
+        let mut bar = st.cfg.bar.clone();
+        bar.put(Island::Network, Some(Zone::Left));
+        bar.put(Island::Status, Some(Zone::Right));
+        bar.centre_on(Anchor::Pill);
+        bar.gaps.insert(Island::Apps, 28);
+        st.layout_edit = Some(LayoutEdit { bar, selected: Island::Apps, from_menu: false });
+        let preview = islands(&st, &sh, &mut ctx, None);
+        let place = |kind| preview.iter().find(|(i, _)| *i == kind).unwrap().1;
+        assert_eq!(place(Island::Network).x, st.cfg.bar.distance);
+        assert_eq!(place(Island::Status).right(), ctx.w - st.cfg.bar.distance);
+        assert!((place(Island::Pill).cx() - ctx.w / 2.0).abs() <= 0.5);
+        assert_eq!(place(Island::Apps).x - place(Island::Pill).right(), 28.0);
+        st.layout_edit = None;
+        assert_eq!(islands(&st, &sh, &mut ctx, None), saved);
+    }
+
     #[test]
     fn tray_only_takes_space_for_visible_pins() {
         let sh = shared();

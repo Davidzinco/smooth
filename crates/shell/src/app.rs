@@ -280,7 +280,8 @@ pub struct App {
     pub covered: Vec<isize>,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
-    pub revealed: Option<isize>,
+    pub revealed: Option<(isize, Instant)>,
+    pub edge_latch: Option<isize>,
     pub game: bool,
     /// Windows is in Xbox mode, which has no place for a taskbar.
     xbox: bool,
@@ -433,6 +434,7 @@ impl App {
             covered: vec![],
             reached: vec![],
             revealed: None,
+            edge_latch: None,
             game: false,
             xbox: false,
             visible: true,
@@ -822,8 +824,8 @@ impl App {
             Tick::Reveal => {
                 // A window may have come into the corner by now.
                 self.look_around();
-                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
-                    self.revealed = Some(s.m.id);
+                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && self.edge_latch != Some(s.m.id) && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
+                    self.revealed = Some((s.m.id, Instant::now()));
                     self.look_around();
                 }
             }
@@ -1698,6 +1700,10 @@ impl App {
         self.after(Tick::Display, 2000);
     }
     pub fn start_over(&mut self) {
+        if self.st.layout_edit.take().is_some() {
+            self.shown.held = None;
+            self.dirty |= topic::ALL;
+        }
         self.end_peek();
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.grab = crate::input::Grab::None;
@@ -1901,7 +1907,7 @@ impl App {
         let behind = wins::behind_desktop();
         self.reached.clear();
         for s in &self.screens {
-            let reaches = |w: &wins::Win| wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
+            let reaches = |w: &wins::Win| if s.covers_strip(&self.st) { wins::reaches(w.hwnd, s.m.id, s.area(&self.st)) } else { wins::reaches_islands(w.hwnd, s.m.id, &s.resting) };
             if self.st.hide_on(s.m.id) == Hide::Covered && in_sight(&self.st.wins, &behind).any(reaches) {
                 self.reached.push(s.m.id);
             }
@@ -1941,14 +1947,30 @@ impl App {
             let on = top && self.st.wins.iter().any(|w| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.corner()));
             s.spare(&self.st, on);
         }
-        if let Some(m) = self.revealed {
-            // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
-            let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
-            if !near && !busy {
+        if let Some((m, last)) = self.revealed {
+            let screen = self.screens.iter().find(|s| s.m.id == m);
+            let near = screen.is_some_and(|s| self.near(s));
+            // A hover preview is not an interaction until the pointer enters it.
+            let preview = self.soft && matches!(self.panel(), Some(What::Windows(_))) && !matches!(self.hover, Some((_, Slot::Pop, _)));
+            let busy = self.shown.panel.is_some() && !preview || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
+            let now = Instant::now();
+            let deadline = last + Duration::from_secs(self.st.cfg.bar.hide_delay.into());
+            if covered.contains(&m) || screen.is_none() || self.st.hide_on(m) == Hide::Never {
                 self.revealed = None;
-            } else {
+            } else if busy {
+                self.revealed = Some((m, now));
                 self.after(Tick::Look, 400);
+            } else if !near || now >= deadline {
+                if near {
+                    self.edge_latch = Some(m);
+                }
+                self.revealed = None;
+                self.hide_tip();
+                if preview {
+                    self.close(false);
+                }
+            } else {
+                self.at(Tick::Look, deadline.min(now + Duration::from_millis(400)));
             }
         }
         let moved = std::mem::replace(&mut self.covered, covered) != self.covered;
@@ -1960,6 +1982,11 @@ impl App {
             self.close(false);
         }
         self.aside();
+        // Suppress re-arming during this transition. Only a pointer still on the
+        // last pixel needs to leave the edge before it can call the bar again.
+        if self.edge_latch.is_some_and(|id| !self.screens.iter().any(|s| s.m.id == id && self.at_edge(s))) {
+            self.edge_latch = None;
+        }
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
@@ -1972,8 +1999,8 @@ impl App {
             let s = &self.screens[n];
             let away = full || self.st.hide_on(id) == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
-            if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
-                self.revealed = Some(id);
+            if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) && self.edge_latch != Some(id) {
+                self.revealed = Some((id, Instant::now()));
                 self.after(Tick::Look, 400);
             }
             let s = &self.screens[n];
@@ -1986,8 +2013,8 @@ impl App {
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
             let side = Side::of(Scene {
                 away,
-                revealed: self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                revealed: !full && self.revealed.is_some_and(|(m, _)| m == id),
+                used: panel == Some(false) && !shot || panel.is_none() && menu || panel.is_some() && self.st.layout_edit.is_some(),
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full),
             });
@@ -2023,7 +2050,7 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - 1 - y } else { y - s.m.y })
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
@@ -2031,7 +2058,7 @@ impl App {
         (util::monitor_at(x, y) == s.m.id).then(|| s.point(x - s.m.x, 0).0)
     }
     pub fn at_edge(&self, s: &Overlay) -> bool {
-        self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0)) && !s.spares(self.pointer().0)
+        self.depth(s) == Some(0) && !s.spares(self.pointer().0)
     }
     fn near(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) < (72.0 + self.st.cfg.bar.distance) * s.scale)
@@ -2085,6 +2112,10 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if self.st.layout_edit.take().is_some() {
+            self.shown.held = None;
+            self.dirty |= topic::ALL;
+        }
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
@@ -2238,6 +2269,10 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        if self.st.layout_edit.take().is_some() {
+            self.shown.held = None;
+            self.dirty |= topic::ALL;
+        }
         self.end_peek();
         self.clear_tray_menu();
         self.close_menu();

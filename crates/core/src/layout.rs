@@ -15,24 +15,72 @@ pub struct Placed<K> {
     pub w: f32,
 }
 
+/// Spaces inside a row and an optional island to keep at the screen centre.
+pub trait Spacing<K>: Copy {
+    fn between(self) -> f32;
+    fn before(self, kind: K) -> f32;
+    fn centred(self, kind: K) -> bool;
+}
+
+impl<K> Spacing<K> for f32 {
+    fn between(self) -> f32 {
+        self
+    }
+    fn before(self, _: K) -> f32 {
+        self
+    }
+    fn centred(self, _: K) -> bool {
+        false
+    }
+}
+
+use crate::config::{Bar, Island};
+impl Spacing<Island> for &Bar {
+    fn between(self) -> f32 {
+        Bar::GAP as f32
+    }
+    fn before(self, kind: Island) -> f32 {
+        self.gap(kind) as f32
+    }
+    fn centred(self, kind: Island) -> bool {
+        self.anchor.island() == Some(kind)
+    }
+}
+
 /// The three rows of a bar, from left to right: one at each end, and one in the middle of the screen, which steps aside
 /// only when one of the others needs the room. When nothing helps they are one long row, and never lie on each other.
-pub fn rows<K: Copy>(parts: [&[Item<K>]; 3], width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+pub fn rows<K: Copy>(parts: [&[Item<K>]; 3], width: f32, spacing: impl Spacing<K>, margin: f32) -> Vec<Placed<K>> {
     // Each with the gap behind it.
-    let [left, middle, right] = parts.map(|v| v.iter().map(|i| i.w + gap).sum::<f32>());
+    let gap = spacing.between();
+    let [left, middle, right] = parts.map(|v| v.iter().enumerate().map(|(n, i)| i.w + if n == 0 { gap } else { spacing.before(i.kind) }).sum::<f32>());
     let centred = |w: f32| ((width - w + gap) / 2.0).round();
     let (from, to) = (margin + left, (width - margin + gap - right).floor());
     let starts = if from + middle <= to {
-        [margin, centred(middle).min(to - middle).max(from), to]
+        let mut target = centred(middle);
+        let mut offset = 0.0;
+        for (n, i) in parts[1].iter().enumerate() {
+            if n != 0 {
+                offset += spacing.before(i.kind);
+            }
+            if spacing.centred(i.kind) {
+                target = ((width - i.w) / 2.0 - offset).round();
+                break;
+            }
+            offset += i.w;
+        }
+        [margin, target.min(to - middle).max(from), to]
     } else {
         let x = centred(left + middle + right);
         [x, x + left, x + left + middle]
     };
     let mut out = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
     for (v, mut x) in parts.into_iter().zip(starts) {
-        for i in v {
+        for (n, i) in v.iter().enumerate() {
+            if n != 0 {
+                x += spacing.before(i.kind);
+            }
             out.push(Placed { kind: i.kind, x, w: i.w });
-            x += i.w + gap;
+            x += i.w;
         }
     }
     out
@@ -41,12 +89,12 @@ pub fn rows<K: Copy>(parts: [&[Item<K>]; 3], width: f32, gap: f32, margin: f32) 
 /// Where a dragged island belongs, held with its middle at `x`: of all the places it could have, the one closest to
 /// that. `parts` are the rows without it, `now` is where it was, and so is the answer: which row, and which number in it.
 /// What the bar looks like in the meantime plays no part, so nothing can jump to and fro.
-pub fn drop_at<K: Copy>(parts: [&[Item<K>]; 3], held: Item<K>, x: f32, now: (usize, usize), width: f32, gap: f32, margin: f32) -> (usize, usize) {
+pub fn drop_at<K: Copy>(parts: [&[Item<K>]; 3], held: Item<K>, x: f32, now: (usize, usize), width: f32, spacing: impl Spacing<K>, margin: f32) -> (usize, usize) {
     let away = |(z, n): (usize, usize)| {
         let mut all = parts.map(<[_]>::to_vec);
         all[z].insert(n, held);
         let before: usize = all[..z].iter().map(Vec::len).sum();
-        let p = rows([&all[0], &all[1], &all[2]], width, gap, margin)[before + n];
+        let p = rows([&all[0], &all[1], &all[2]], width, spacing, margin)[before + n];
         (p.x + p.w / 2.0 - x).abs()
     };
     let places = (0..3).flat_map(|z| (0..=parts[z].len()).map(move |n| (z, n)));
@@ -189,6 +237,22 @@ mod tests {
     }
     fn names(p: &[Placed<char>]) -> String {
         p.iter().map(|p| p.kind).collect()
+    }
+    #[test]
+    fn gaps_and_anchor_stay_inside_the_space_between_groups() {
+        let mut bar = Bar::default();
+        bar.centre_on(crate::config::Anchor::Pill);
+        bar.gaps.insert(Island::Pill, 28);
+        let middle = [Item { kind: Island::Cpu, w: 100.0 }, Item { kind: Island::Pill, w: 120.0 }];
+        let right = [Item { kind: Island::Status, w: 180.0 }];
+        for width in [500.0, 1000.0] {
+            let p = rows([&[], &middle, &right], width, &bar, 8.0);
+            assert_eq!(p[1].x - p[0].x - p[0].w, 28.0);
+            assert!(p[1].x + p[1].w + 8.0 <= p[2].x);
+            if width == 1000.0 {
+                assert_eq!(p[1].x + p[1].w / 2.0, 500.0);
+            }
+        }
     }
     #[test]
     fn the_middle_row_is_centred_whatever_is_in_it() {
